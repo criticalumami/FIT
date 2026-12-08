@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import fit  # noqa: E402
+import run_detail  # noqa: E402
 
 TZ = timezone(timedelta(hours=2))
 T0 = datetime(2026, 11, 19, 7, 0, 0, tzinfo=TZ)
@@ -124,6 +125,32 @@ class RunDetailTests(unittest.TestCase):
             self.assertEqual(run["detail"], f"runs/{run['id']}.json")
             self.assertEqual(len([s for s in run["segments"] if s["kind"] == "rep"]), 5)
             self.assertTrue(os.path.exists(os.path.join(d, run["detail"])))
+
+
+
+class MainSourceTest(unittest.TestCase):
+    def test_prefers_workout_source(self):
+        s = [(t, t, 150, "Watch") for t in range(10)] + [(t, t, 150, "Phone") for t in range(20)]
+        self.assertEqual(run_detail._main_source(s, 0, 30, "Watch"), "Watch")
+
+    def test_other_device_when_workout_source_has_stragglers(self):
+        # HR recorded by AirPods while the workout source logged only start/end values
+        s = [(0, 0, 71, "Watch"), (30, 30, 153, "Watch")] + [(t, t, 160, "Bluetooth Device") for t in range(30)]
+        self.assertEqual(run_detail._main_source(s, 0, 30, "Watch"), "Bluetooth Device")
+
+    def test_hr_gaps_filled_from_other_source(self):
+        # AirPods record the first half, the watch the second: both halves are kept
+        s = [(t, t, 140, "Bluetooth Device") for t in range(0, 100, 5)] + \
+            [(t, t, 165, "Watch") for t in range(100, 300, 5)]
+        pts = run_detail._hr_points(s, 0, 300, "Watch")
+        self.assertEqual(pts[0], (0, 140))
+        self.assertEqual(pts[-1], (295, 165))
+        self.assertEqual(len(pts), 56)  # AirPods samples within 20 s of watch data are dropped
+
+    def test_hr_no_mixing_where_main_source_has_data(self):
+        s = [(t, t, 165, "Watch") for t in range(0, 300, 5)] + [(t, t, 100, "Phone") for t in range(0, 300, 7)]
+        pts = run_detail._hr_points(s, 0, 300, "Watch")
+        self.assertTrue(all(v == 165 for _, v in pts))
 
 
 if __name__ == "__main__":
