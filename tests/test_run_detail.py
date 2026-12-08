@@ -138,6 +138,20 @@ class MainSourceTest(unittest.TestCase):
         s = [(0, 0, 71, "Watch"), (30, 30, 153, "Watch")] + [(t, t, 160, "Bluetooth Device") for t in range(30)]
         self.assertEqual(run_detail._main_source(s, 0, 30, "Watch"), "Bluetooth Device")
 
+    def test_hr_gaps_filled_from_other_source(self):
+        # AirPods record the first half, the watch the second: both halves are kept
+        s = [(t, t, 140, "Bluetooth Device") for t in range(0, 100, 5)] + \
+            [(t, t, 165, "Watch") for t in range(100, 300, 5)]
+        pts = run_detail._hr_points(s, 0, 300, "Watch")
+        self.assertEqual(pts[0], (0, 140))
+        self.assertEqual(pts[-1], (295, 165))
+        self.assertEqual(len(pts), 56)  # AirPods samples within 20 s of watch data are dropped
+
+    def test_hr_no_mixing_where_main_source_has_data(self):
+        s = [(t, t, 165, "Watch") for t in range(0, 300, 5)] + [(t, t, 100, "Phone") for t in range(0, 300, 7)]
+        pts = run_detail._hr_points(s, 0, 300, "Watch")
+        self.assertTrue(all(v == 165 for _, v in pts))
+
 
 if __name__ == "__main__":
     unittest.main()

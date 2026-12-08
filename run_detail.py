@@ -143,6 +143,24 @@ def _main_source(samples, t0, t1, fallback):
     return best
 
 
+def _hr_points(samples, t0, t1, fallback, gap=20):
+    """HR from the main source, with gaps filled from other sources (e.g. AirPods for
+    the first part of a run and the watch for the rest). Never mixes two sources at
+    the same moment: another source only fills stretches where the main one has no
+    sample within `gap` seconds."""
+    ms = _main_source(samples, t0, t1, fallback)
+    main = [(x[0], x[2]) for x in _in_window(samples, t0, t1, ms)]
+    if ms is None:
+        return main
+    ts = [t for t, _ in main]
+    import bisect
+    def covered(t):
+        i = bisect.bisect_left(ts, t)
+        return any(0 <= j < len(ts) and abs(ts[j] - t) <= gap for j in (i - 1, i))
+    extra = [(x[0], x[2]) for x in _in_window(samples, t0, t1) if x[3] != ms and not covered(x[0])]
+    return sorted(main + extra)
+
+
 def _interp(points, n, t0, max_gap=20):
     """Point samples [(t, v)] -> per-second list (None where there is no sample within max_gap)."""
     out = [None] * n
@@ -312,7 +330,7 @@ def build_run_detail(workout, samples, gpx=None):
         ms = _main_source(s, t0, t1, src)
         return _in_window(s, t0, t1, ms)
 
-    sec = {"hr": _interp(pts("HeartRate"), n, t0), "power": _interp(pts("RunningPower"), n, t0),
+    sec = {"hr": _interp(_hr_points(samples.get("HeartRate", []), t0, t1, src), n, t0), "power": _interp(pts("RunningPower"), n, t0),
            "speed": _interp(pts("RunningSpeed"), n, t0), "stride": _interp(pts("RunningStrideLength"), n, t0),
            "vo": _interp(pts("RunningVerticalOscillation"), n, t0),
            "gct": _interp(pts("RunningGroundContactTime"), n, t0),
