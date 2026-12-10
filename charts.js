@@ -30,7 +30,8 @@
     if (ss === 60) { mm += 1; ss = 0; }
     return `${mm}:${String(ss).padStart(2, '0')}`;
   };
-  const md = iso => iso.slice(5);
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const md = iso => `${MON[+iso.slice(5, 7) - 1]} ${+iso.slice(8, 10)}`;
   const todayIso = () => new Date().toISOString().slice(0, 10);
 
   function niceTicks(min, max, count = 4) {
@@ -51,16 +52,17 @@
     return 'easy';
   }
   const RUN_KINDS = [
-    { id: 'easy', label: 'easy', marker: 'circle', dash: '' },
-    { id: 'long', label: 'long', marker: 'diamond', dash: '6,3' },
-    { id: 'tempo', label: 'tempo / 4x4', marker: 'square', dash: '1.5,3' }
+    { id: 'easy', label: 'easy', marker: 'circle', line: true },
+    { id: 'long', label: 'long', marker: 'diamond', line: false },
+    { id: 'tempo', label: 'tempo / intervals', marker: 'hollow', line: false }
   ];
 
-  function marker(shape, x, y, r = 4.5) {
+  function marker(shape, x, y, r = 4) {
     const ring = 'stroke="var(--bg-alt)" stroke-width="2" paint-order="stroke"';
     if (shape === 'square') return `<rect x="${x - r + 0.5}" y="${y - r + 0.5}" width="${2 * r - 1}" height="${2 * r - 1}" fill="currentColor" ${ring}/>`;
     if (shape === 'diamond') return `<path d="M${x} ${y - r - 1}L${x + r + 1} ${y}L${x} ${y + r + 1}L${x - r - 1} ${y}Z" fill="currentColor" ${ring}/>`;
     if (shape === 'hollow') return `<circle cx="${x}" cy="${y}" r="${r - 1}" fill="var(--bg-alt)" stroke="currentColor" stroke-width="1.5"/>`;
+    if (shape === 'small') return `<circle cx="${x}" cy="${y}" r="2.25" fill="currentColor"/>`;
     if (shape === 'dot') return `<circle cx="${x}" cy="${y}" r="2.5" fill="var(--fg-dim)"/>`;
     return `<circle cx="${x}" cy="${y}" r="${r}" fill="currentColor" ${ring}/>`;
   }
@@ -81,7 +83,7 @@
    */
   function timeChart(o) {
     const W = Math.max(260, Math.round(o.width)), H = o.height || 190;
-    const padL = 44, padR = 14, padT = 12, padB = 24;
+    const padL = 40, padR = 12, padT = 14, padB = 22;
     const pw = W - padL - padR, ph = H - padT - padB;
     const d0 = L.isoToDay(o.x0), d1 = Math.max(d0 + 1, L.isoToDay(o.x1));
     const xOf = iso => padL + ((L.isoToDay(iso) - d0) / (d1 - d0)) * pw;
@@ -90,55 +92,74 @@
     const yOf = v => o.invert ? padT + ((v - lo) / (hi - lo)) * ph : padT + ph - ((v - lo) / (hi - lo)) * ph;
     const yFmt = o.yFmt || (v => String(v));
 
-    // x ticks: pick a day step that leaves >= 64px per label
+    // x ticks: pick a day step that leaves >= 72px per label
     const steps = [1, 2, 3, 7, 14, 28, 56, 91, 182];
-    const step = steps.find(s => (s / (d1 - d0)) * pw >= 64) || 365;
+    const step = steps.find(s => (s / (d1 - d0)) * pw >= 72) || 365;
     const xt = [];
     for (let d = Math.ceil(d0 / step) * step; d <= d1; d += step) xt.push(d);
 
     let svg = '';
+    const refLabels = [];
     if (o.band) {
       const a = yOf(Math.max(lo, Math.min(hi, o.band.y0))), b = yOf(Math.max(lo, Math.min(hi, o.band.y1)));
       svg += `<rect x="${padL}" y="${Math.min(a, b)}" width="${pw}" height="${Math.abs(a - b)}" fill="var(--bg-hover)"/>`;
-      if (o.band.label) svg += `<text x="${padL + 4}" y="${Math.max(a, b) - 4}" class="ch-ax">${esc(o.band.label)}</text>`;
     }
     ticks.forEach(t => {
       const y = yOf(t);
-      svg += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="var(--border)" stroke-width="1"/>`;
+      if (t !== lo || o.invert) svg += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="var(--border)" stroke-width="1" stroke-dasharray="${t === lo ? '' : '2,3'}"/>`;
       svg += `<text x="${padL - 6}" y="${y + 3.5}" text-anchor="end" class="ch-ax">${esc(yFmt(t))}</text>`;
     });
     xt.forEach(d => {
       const x = padL + ((d - d0) / (d1 - d0)) * pw;
-      svg += `<line x1="${x}" x2="${x}" y1="${padT + ph}" y2="${padT + ph + 4}" stroke="var(--border-strong)"/>`;
+      if (x < padL + 14 || x > W - padR - 14) return; // keep edge labels inside the plot
       svg += `<text x="${x}" y="${H - 6}" text-anchor="middle" class="ch-ax">${md(L.dayToIso(d))}</text>`;
     });
     svg += `<line x1="${padL}" x2="${W - padR}" y1="${padT + ph}" y2="${padT + ph}" stroke="var(--border-strong)"/>`;
 
-    (o.vlines || []).forEach(v => {
-      const x = xOf(v.date);
-      svg += `<line x1="${x}" x2="${x}" y1="${padT}" y2="${padT + ph}" stroke="var(--fg-dim)" stroke-dasharray="2,3"/>`;
-      if (v.label) svg += `<text x="${x + 3}" y="${padT + 9}" class="ch-ax ch-strong">${esc(v.label)}</text>`;
+    // Step-change verticals. Labels sit above the plot; one that would collide with the next is dropped.
+    const vl = (o.vlines || []).map(v => ({ ...v, x: xOf(v.date) }));
+    vl.forEach((v, i) => {
+      svg += `<line x1="${v.x}" x2="${v.x}" y1="${padT}" y2="${padT + ph}" stroke="var(--fg-dim)" stroke-dasharray="2,3"/>`;
+      const next = vl[i + 1];
+      if (v.label && (!next || next.x - v.x > 7 * v.label.length + 6)) {
+        svg += `<text x="${v.x}" y="${padT - 4}" text-anchor="middle" class="ch-ax ch-strong">${esc(v.label)}</text>`;
+      }
     });
+    // Reference lines: label at the right end, haloed so it stays readable over data.
     (o.refs || []).forEach(r => {
       if (r.y < lo || r.y > hi) return;
       const y = yOf(r.y);
-      svg += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="${r.strong ? 'currentColor' : 'var(--fg-dim)'}" stroke-width="${r.strong ? 1.5 : 1}" stroke-dasharray="5,4"/>`;
-      svg += `<text x="${padL + 4}" y="${y - 4}" class="ch-ax${r.strong ? ' ch-strong' : ''}">${esc(r.label)}</text>`;
+      svg += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="${r.strong ? 'currentColor' : 'var(--fg-muted)'}" stroke-width="${r.strong ? 1.5 : 1}" stroke-dasharray="5,4"/>`;
+      const left = r.side === 'left';
+      refLabels.push(`<text x="${left ? padL + 4 : W - padR - 2}" y="${y - 5}" text-anchor="${left ? 'start' : 'end'}" class="ch-ax ch-halo${r.strong ? ' ch-strong' : ''}">${esc(r.label)}</text>`);
     });
 
     const hov = [];
     o.series.forEach(s => {
       const pts = s.pts.filter(p => p.y != null && !isNaN(p.y));
       if (s.line !== false && pts.length > 1) {
-        svg += `<polyline fill="none" stroke="${s.color || 'currentColor'}" stroke-width="${s.width || 2}" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="${s.dash || ''}" points="${pts.map(p => `${xOf(p.date).toFixed(1)},${yOf(p.y).toFixed(1)}`).join(' ')}"/>`;
+        // A point with breakBefore starts a new segment (e.g. a new progression level).
+        const segs = [[]];
+        pts.forEach(p => { if (p.breakBefore && segs[segs.length - 1].length) segs.push([]); segs[segs.length - 1].push(p); });
+        segs.filter(g => g.length > 1).forEach(g => {
+          svg += `<polyline fill="none" stroke="${s.color || 'currentColor'}" stroke-width="${s.width || 2}" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="${s.dash || ''}" points="${g.map(p => `${xOf(p.date).toFixed(1)},${yOf(p.y).toFixed(1)}`).join(' ')}"/>`;
+        });
       }
-      pts.forEach(p => {
+      // Dense series: small dots, with the latest point drawn full size.
+      const gap = pts.length > 1 ? pw / (d1 - d0) * ((L.isoToDay(pts[pts.length - 1].date) - L.isoToDay(pts[0].date)) / (pts.length - 1)) : pw;
+      const dense = gap < 14;
+      pts.forEach((p, i) => {
         const x = xOf(p.date), y = yOf(p.y);
-        if (s.markers !== false) svg += marker(p.marker || s.marker || 'circle', +x.toFixed(1), +y.toFixed(1));
-        if (p.label) svg += `<text x="${x}" y="${y - 9}" text-anchor="middle" class="ch-val">${esc(p.label)}</text>`;
+        const shape = p.marker || s.marker || 'circle';
+        if (s.markers !== false) {
+          const last = i === pts.length - 1 && s.line !== false;
+          svg += dense && !last && shape === 'circle' ? marker('small', +x.toFixed(1), +y.toFixed(1)) : marker(shape, +x.toFixed(1), +y.toFixed(1));
+        }
+        if (p.label) svg += `<text x="${x}" y="${y - 9}" text-anchor="middle" class="ch-val ch-halo">${esc(p.label)}</text>`;
         if (p.tip) hov.push({ x, y, tip: p.tip });
       });
     });
+    svg += refLabels.join('');
 
     hoverData[o.id] = { pts: hov, top: padT, bottom: padT + ph };
     return `<svg class="chart-svg" data-chart="${o.id}" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.aria || '')}">${svg}
@@ -182,7 +203,7 @@
       id: 'weight', width, height: 210, x0: w[0].date, x1,
       yMin: Math.min(...ys) - 0.5, yMax: Math.max(...ys) + 0.5,
       yFmt: v => `${v}`, aria: 'Bodyweight over time with goal line and projection',
-      refs: target != null ? [{ y: target, label: `goal ${target.toFixed(1)} kg`, strong: true }] : [],
+      refs: target != null ? [{ y: target, label: `goal ${target.toFixed(1)} kg`, strong: true, side: 'left' }] : [],
       series
     }) + legend([
       { label: 'weigh-in (kg)', line: true, marker: 'circle' },
@@ -199,7 +220,7 @@
     const weeks = L.weeklyKm(state.runLog).filter(wk => !rangeDays || L.isoToDay(wk.weekStart) + 6 >= L.isoToDay(cutoffIso()));
     if (!weeks.length) return { meta: '', html: '<p class="muted">No runs yet.</p>' };
     const W = Math.max(260, Math.round(width)), H = 190;
-    const padL = 44, padR = 14, padT = 16, padB = 24;
+    const padL = 40, padR = 12, padT = 16, padB = 22;
     const pw = W - padL - padR, ph = H - padT - padB;
     const ticks = niceTicks(0, Math.max(...weeks.map(x => x.km)) * 1.08, 4);
     const hi = ticks[ticks.length - 1];
@@ -207,10 +228,13 @@
     const band = pw / weeks.length;
     const bw = Math.max(6, Math.min(48, band - 6));
     const today = L.isoToDay(todayIso());
-    const labelEvery = Math.ceil(52 / band);
+    const labelEvery = Math.ceil(56 / band);
+    // Value labels only where they help: the biggest week, the last full week and the current one.
+    const peak = weeks.reduce((b, wk, i) => wk.km > weeks[b].km ? i : b, 0);
+    const labelled = new Set([peak, weeks.length - 1, weeks.length - 2]);
     let svg = '';
     ticks.forEach(t => {
-      svg += `<line x1="${padL}" x2="${W - padR}" y1="${yOf(t)}" y2="${yOf(t)}" stroke="var(--border)"/>`;
+      if (t) svg += `<line x1="${padL}" x2="${W - padR}" y1="${yOf(t)}" y2="${yOf(t)}" stroke="var(--border)" stroke-dasharray="2,3"/>`;
       svg += `<text x="${padL - 6}" y="${yOf(t) + 3.5}" text-anchor="end" class="ch-ax">${t}</text>`;
     });
     const hov = [];
@@ -224,9 +248,8 @@
         svg += `<path d="M${cx - bw / 2} ${padT + ph}V${y + r}Q${cx - bw / 2} ${y} ${cx - bw / 2 + r} ${y}H${cx + bw / 2 - r}Q${cx + bw / 2} ${y} ${cx + bw / 2} ${y + r}V${padT + ph}Z"
           fill="${live ? 'var(--bg-hover)' : 'currentColor'}" stroke="${live ? 'currentColor' : 'none'}" stroke-dasharray="${live ? '3,2' : ''}"/>`;
       }
-      const isLast = i === weeks.length - 1;
-      if (wk.jump || isLast) {
-        svg += `<text x="${cx}" y="${y - 5}" text-anchor="middle" class="ch-val">${wk.km.toFixed(1)}${wk.jump && !live ? ' !' : ''}</text>`;
+      if (labelled.has(i)) {
+        svg += `<text x="${cx}" y="${y - 5}" text-anchor="middle" class="ch-val ch-halo">${wk.km.toFixed(1)}</text>`;
       }
       if (i % labelEvery === 0) svg += `<text x="${cx}" y="${H - 6}" text-anchor="middle" class="ch-ax">${md(wk.weekStart)}</text>`;
       const change = wk.change == null ? '' : `<br>${wk.change > 0 ? '+' : ''}${Math.round(wk.change * 100)}% vs prev${wk.jump && !live ? ' (over +10%)' : ''}`;
@@ -236,7 +259,7 @@
     hoverData.weekly = { pts: hov, top: padT, bottom: padT + ph, bars: true };
     const html = `<svg class="chart-svg" data-chart="weekly" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly running kilometres">${svg}
       <line class="ch-cross" x1="0" x2="0" y1="${padT}" y2="${padT + ph}" stroke="var(--fg-muted)" visibility="hidden"/></svg>`
-      + `<p class="hint">Weeks run Mon-Sun. "!" marks a week more than 10% over the one before; the outlined bar is the current week.</p>`;
+      + `<p class="hint">Mon-Sun weeks. The outlined bar is this week so far.</p>`;
     const done = weeks.filter(wk => today - L.isoToDay(wk.weekStart) >= 7).slice(-4);
     const avg4 = done.length ? done.reduce((a, x) => a + x.km, 0) / done.length : null;
     return { meta: avg4 != null ? `4-wk avg ${avg4.toFixed(1)} km/wk` : '', html };
@@ -246,11 +269,11 @@
     return RUN_KINDS.map(k => ({
       pts: runs.filter(r => runKind(r.type) === k.id && valueFn(r) != null)
         .map(r => ({ date: r.date, y: valueFn(r), tip: tipFn(r) })),
-      marker: k.marker, dash: k.dash, width: 1.5
+      marker: k.marker, line: k.line, width: 1.5
     })).filter(s => s.pts.length);
   }
   const runLegend = runs => legend(RUN_KINDS.filter(k => runs.some(r => runKind(r.type) === k.id))
-    .map(k => ({ label: k.label, line: true, dash: k.dash, marker: k.marker })));
+    .map(k => ({ label: k.label, line: k.line, marker: k.marker })));
   const runTip = r => `${r.date} | ${esc(r.type)}<br><b>${r.km.toFixed(2)} km</b> in ${r.min.toFixed(1)} min<br>${fmtPace(r.paceMin)}/km${r.hr ? ` | ${r.hr} bpm` : ''}`;
 
   function paceChart(width) {
@@ -300,18 +323,34 @@
     return { meta: `latest ${ys[ys.length - 1].toFixed(1)}`, html };
   }
 
+  // y-range from the 5th-95th percentile of daily values plus the average line, so one odd
+  // day doesn't flatten the chart. Days outside it are pinned to the edge as hollow dots.
+  function robustRange(daily, means, pad) {
+    const v = daily.slice().sort((a, b) => a - b);
+    const q = f => v[Math.min(v.length - 1, Math.max(0, Math.round(f * (v.length - 1))))];
+    return { lo: Math.min(q(0.05), ...means) - pad, hi: Math.max(q(0.95), ...means) + pad };
+  }
+  const clampDot = (date, y, r) => y < r.lo || y > r.hi
+    ? { date, y: Math.max(r.lo, Math.min(r.hi, y)), marker: 'hollow' }
+    : { date, y, marker: 'dot' };
+
+  const dailyLegend = (m, r) => legend([
+    { label: 'daily', marker: 'dot' }, { label: '7-day avg', line: true },
+    ...(m.some(p => p.value < r.lo || p.value > r.hi) ? [{ label: 'off-scale day', marker: 'hollow' }] : [])
+  ]);
+
   function rhrChart(width) {
     const m = L.rollingMean(state.dailyLog, 'restingHr', 7).filter(p => inRange(p.date));
     if (!m.length) return { meta: '', html: '<p class="muted">No resting HR from Apple Health yet.</p>' };
-    const ys = m.map(p => p.value);
+    const r = robustRange(m.map(p => p.value), m.map(p => p.mean), 2);
     const html = timeChart({
       id: 'rhr', width, height: 170, x0: m[0].date, x1: m[m.length - 1].date,
-      yMin: Math.min(...ys) - 1, yMax: Math.max(...ys) + 1, aria: 'Resting heart rate, daily and 7-day average',
+      yMin: r.lo, yMax: r.hi, aria: 'Resting heart rate, daily and 7-day average',
       series: [
-        { pts: m.map(p => ({ date: p.date, y: p.value, marker: 'dot' })), line: false },
+        { pts: m.map(p => clampDot(p.date, p.value, r)), line: false },
         { pts: m.map(p => ({ date: p.date, y: Math.round(p.mean * 10) / 10, tip: `${p.date}<br>${p.value} bpm<br><b>7-day avg ${p.mean.toFixed(1)}</b>` })), width: 2, markers: false }
       ]
-    }) + legend([{ label: 'daily', marker: 'dot' }, { label: '7-day avg', line: true }]);
+    }) + dailyLegend(m, r);
     return { meta: `7-day avg ${m[m.length - 1].mean.toFixed(1)} bpm`, html };
   }
 
@@ -320,23 +359,24 @@
     const m = L.rollingMean(state.dailyLog, o.field, 7).filter(p => inRange(p.date));
     if (!m.length) return { meta: '', html: `<p class="muted">No ${o.name} data in this range.</p>` };
     const byDate = new Map((state.dailyLog || []).map(d => [d.date, d]));
-    const ys = m.map(p => o.scale(p.value)).concat(o.ref != null ? [o.ref] : []);
+    const r = robustRange(m.map(p => o.scale(p.value)), m.map(p => o.scale(p.mean)).concat(o.ref != null ? [o.ref] : []), o.pad);
+    r.lo = Math.max(0, r.lo);
     const html = timeChart({
       id: o.id, width, height: 170, x0: m[0].date, x1: m[m.length - 1].date,
-      yMin: Math.max(0, Math.min(...ys) - o.pad), yMax: Math.max(...ys) + o.pad, yFmt: o.yFmt,
+      yMin: r.lo, yMax: r.hi, yFmt: o.yFmt,
       aria: `${o.name}, daily and 7-day average`,
-      refs: o.ref != null ? [{ y: o.ref, label: o.refLabel }] : [],
+      refs: o.ref != null ? [{ y: o.ref, label: o.refLabel, side: o.refSide }] : [],
       series: [
-        { pts: m.map(p => ({ date: p.date, y: o.scale(p.value), marker: 'dot' })), line: false },
+        { pts: m.map(p => clampDot(p.date, o.scale(p.value), r)), line: false },
         { pts: m.map(p => ({ date: p.date, y: o.scale(p.mean), tip: o.tip(p, byDate.get(p.date) || {}) })), width: 2, markers: false }
       ]
-    }) + legend([{ label: 'daily', marker: 'dot' }, { label: '7-day avg', line: true }]);
+    }) + dailyLegend(m.map(p => ({ value: o.scale(p.value) })), r);
     return { meta: o.meta(m[m.length - 1]), html };
   }
 
   const sleepChart = width => dailyChart({
     id: 'sleep', field: 'sleepH', name: 'sleep', scale: v => v, pad: 0.5, yFmt: v => `${v}h`,
-    ref: 7, refLabel: '7 h',
+    ref: 7, refLabel: '7 h', refSide: 'left',
     tip: (p, d) => `${p.date}<br>${p.value.toFixed(1)} h night${d.napH ? ` + ${d.napH} h nap` : ''}<br><b>7-day avg ${p.mean.toFixed(1)} h</b>`,
     meta: p => `7-day avg ${p.mean.toFixed(1)} h`
   }, width);
@@ -374,14 +414,15 @@
       const chart = timeChart({
         id: 'rr-' + slot, width: cw, height: 150, x0, x1,
         yMin: Math.min(...ys) - 1, yMax: Math.max(...ys) + 1,
-        band: { y0: 3 * min, y1: 3 * max, label: `${min}-${max} x3` },
-        vlines: s.filter(p => p.levelChange).map(p => ({ date: p.date, label: p.level ? `L${p.level}` : 'new step' })),
+        band: { y0: 3 * min, y1: 3 * max },
+        vlines: s.filter(p => p.levelChange).map(p => ({ date: p.date, label: p.level ? `L${p.level}` : 'new' })),
         aria: `${slot} total reps per session`,
-        series: [{ pts: s.map(p => ({ date: p.date, y: p.total, tip: `${p.date}<br><b>${esc(p.sets)}</b> = ${p.total} reps<br>${esc(p.prog)}` })), width: 2 }]
+        series: [{ pts: s.map(p => ({ date: p.date, y: p.total, breakBefore: p.levelChange, tip: `${p.date}<br><b>${esc(p.sets)}</b> = ${p.total} reps<br>${esc(p.prog)}` })), width: 2 }]
       });
       return `<div class="rr-cell">
         <div class="rr-cell-head"><strong>${esc(slot)}</strong><span class="muted">${esc(last.sets)} | ${last.total} reps</span></div>
-        <div class="rr-cell-prog muted">${esc(last.prog || ex.slot || '')}</div>${chart}</div>`;
+        <div class="rr-cell-prog muted">${esc(last.prog || ex.slot || '')}</div>
+        <div class="rr-cell-prog muted">target ${3 * min}-${3 * max} reps (${min}-${max} x3)</div>${chart}</div>`;
     });
 
     RR_CORE.forEach(c => {
@@ -391,7 +432,8 @@
       const ys = s.map(p => p.seconds);
       cells.push(`<div class="rr-cell">
         <div class="rr-cell-head"><strong>${esc(c.id.replace('core_', 'core '))}</strong><span class="muted">${last.seconds}s total</span></div>
-        <div class="rr-cell-prog muted">${esc(exById(c.id).slot || '')}, total hold time</div>
+        <div class="rr-cell-prog muted">${esc(exById(c.id).slot || '')}</div>
+        <div class="rr-cell-prog muted">total hold time</div>
         ${timeChart({
           id: 'rr-' + c.id, width: cw, height: 150, x0, x1,
           yMin: Math.max(0, Math.min(...ys) - 10), yMax: Math.max(...ys) + 10, yFmt: v => `${v}s`,
@@ -400,7 +442,7 @@
         })}</div>`);
     });
     return `<div class="rr-grid" style="grid-template-columns:repeat(${cols}, minmax(0, 1fr))">${cells.join('')}</div>
-      <p class="hint">Total reps across the 3 sets. The shaded band is the target range; reaching its top on every set means level up. Dashed verticals mark a step change.</p>`;
+      <p class="hint">Total reps across the 3 sets. Shaded band = target range; top of the band on every set means level up. Dotted verticals mark a new level, where the line restarts.</p>`;
   }
 
   // ---------- render ----------
