@@ -112,3 +112,11 @@
   background: var(--accent-bg);
   color: var(--accent-fg);
 }
+
+/* Text drawn over data gets a surface-coloured halo so lines never cut through it. */
+.chart-svg .ch-halo {
+  stroke: var(--bg-alt);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
